@@ -1,0 +1,45 @@
+name: auto-release
+
+# A merge to main that changes the version in `pyproject.toml` publishes release v<version>,
+# with the matching "## <version>" section of `CHANGELOG.md` as its notes. A version that
+# already has a release is skipped. (Every repo ships versioned releases, 10 Dec 2026.)
+on:
+  push:
+    branches: [main]
+    paths: ["pyproject.toml", ".github/workflows/auto-release.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262      # v4, pinned
+        with: { persist-credentials: false }
+      - name: Version and notes
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(python3 -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "v$v" >/dev/null 2>&1; then echo "v$v already released"; echo "exists=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # Section headed "## <version>" or "## v<version>", optionally followed by a space and more text.
+          awk -v v="$v" 'function hit(s){return index($0,s)==1 && (length($0)==length(s) || substr($0,length(s)+1,1)==" ")}
+            hit("## " v) || hit("## v" v) {p=1; next} /^## /{p=0} p' "CHANGELOG.md" > notes.md
+          [ -s notes.md ] || { echo "::error::CHANGELOG.md has no '## $v' section"; exit 1; }
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5, pinned
+        if: steps.v.outputs.exists != '1'
+        with: { python-version: "3.12" }
+      - name: Tests (same as tests.yml)
+        if: steps.v.outputs.exists != '1'
+        run: |
+          pip install numpy pytest
+          python -m pytest -q tests   # no models or audio device needed
+      - name: Publish the release
+        if: steps.v.outputs.exists != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.v.outputs.version }}
+        run: gh release create "v$V" --target "$GITHUB_SHA" --title "Kobox $V" --notes-file notes.md --latest
